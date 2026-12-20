@@ -1,0 +1,24 @@
+# Local session, logs, contacts, and test data
+WhatsAppWebSession/
+ExportedChats/
+*.xlsx
+*.csv
+last_dom_debug.txt
+update_state.json
+selftest*.txt
+
+# Old / unrelated executables and sources
+InterTransferTool_v6.exe
+InterTransferTool_v7.exe
+InterTransferTool_v8.exe
+InterTransferTool_v9.exe
+InterTransferTool_v10.exe
+InterTransferTool_v11*.exe
+InterTransferTool_v12.exe
+InterTransferTool_v13.exe
+InterTransferTool_v14.exe
+InterTransferTool_v15.exe
+InterTransferTool_v16.exe
+WhatsAppBulkSender*
+WhatsAppLastMsg*
+WhatsAppSender*
