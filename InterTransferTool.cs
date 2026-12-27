@@ -6291,12 +6291,14 @@ namespace InterTransferTool
             <span class=""flex items-center gap-2.5"">
               <span class=""text-indigo-400 text-sm"">&#8635;</span>
               Software Update
+              <span id=""navUpdateBadge"" class=""hidden px-1.5 py-0.5 rounded-full bg-emerald-500 text-white text-[10px] font-bold leading-none"">1</span>
             </span>
             <svg id=""chev-update"" class=""w-3.5 h-3.5 text-slate-400 transition-transform"" fill=""none"" stroke=""currentColor"" viewBox=""0 0 24 24""><path stroke-linecap=""round"" stroke-linejoin=""round"" stroke-width=""2"" d=""M19 9l-7 7-7-7""/></svg>
           </button>
           <div id=""navGroup-update"" class=""hidden mt-1 pl-3 space-y-1"">
-            <button type=""button"" id=""nav-check-updates"" onclick=""openUpdateCheckModal()"" class=""w-full flex items-center gap-2 px-3 py-2 rounded-lg text-slate-300 hover:bg-slate-800 hover:text-white font-medium text-xs transition text-left"">
+            <button type=""button"" id=""nav-check-updates"" onclick=""openUpdateCheckModal()"" class=""w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-slate-300 hover:bg-slate-800 hover:text-white font-medium text-xs transition text-left"">
               <span>&#8635; Check for Updates</span>
+              <span id=""navCheckUpdateBadge"" class=""hidden px-1.5 py-0.5 rounded-full bg-emerald-500 text-white text-[10px] font-bold leading-none"">NEW</span>
             </button>
             <button type=""button"" id=""nav-update-history"" onclick=""openUpdateHistoryModal()"" class=""w-full flex items-center gap-2 px-3 py-2 rounded-lg text-slate-300 hover:bg-slate-800 hover:text-white font-medium text-xs transition text-left"">
               <span>&#128220; Update History</span>
@@ -6336,6 +6338,7 @@ namespace InterTransferTool
 
       <div class=""flex items-center gap-3 shrink-0"">
         <span id=""toastPill"" class=""hidden px-3 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-semibold""></span>
+        <button type=""button"" onclick=""openUpdateCheckModal()"" id=""hdrUpdateBell"" class=""hidden px-3 py-1.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition cursor-pointer"">&#128276; Update Available</button>
         <button type=""button"" onclick=""saveAppState()"" title=""Save (Ctrl+S)"" class=""px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition cursor-pointer"">Save (Ctrl+S)</button>
         <div id=""syncPill"" class=""flex items-center gap-1.5 px-3 py-1.5 rounded-full border bg-amber-50 text-amber-700 border-amber-200 text-xs font-medium"">
           <span id=""syncDot"" class=""w-2 h-2 rounded-full bg-amber-500""></span>
@@ -6344,6 +6347,18 @@ namespace InterTransferTool
         <div id=""userPill"" class=""px-3 py-1.5 rounded-full bg-slate-100 text-slate-700 text-xs font-semibold"">Not signed in</div>
       </div>
     </header>
+
+    <!-- GitHub Update Notification Banner -->
+    <div id=""ghUpdateBanner"" class=""hidden bg-emerald-600 text-white px-6 py-2 flex items-center justify-between gap-4 text-xs shrink-0"">
+      <div class=""flex items-center gap-2 min-w-0"">
+        <span class=""font-bold shrink-0"">&#128276; GitHub Update Available <span id=""ghBannerVer"" class=""font-mono bg-emerald-700/80 px-1.5 py-0.5 rounded""></span>:</span>
+        <span id=""ghBannerMsg"" class=""truncate""></span>
+      </div>
+      <div class=""flex items-center gap-2 shrink-0"">
+        <button type=""button"" onclick=""openUpdateCheckModal()"" class=""px-3 py-1 rounded-lg bg-white text-emerald-700 font-bold hover:bg-emerald-50 cursor-pointer"">View &amp; Update</button>
+        <button type=""button"" onclick=""document.getElementById('ghUpdateBanner').classList.add('hidden')"" class=""px-2 py-1 rounded-lg bg-emerald-700/60 hover:bg-emerald-700 text-white font-semibold cursor-pointer"">&#10005;</button>
+      </div>
+    </div>
 
     <!-- Scrollable Body -->
     <div id=""partsViewWrap"" class=""flex-1 min-h-0 flex flex-col p-5 gap-4 overflow-hidden"">
@@ -7699,13 +7714,14 @@ namespace InterTransferTool
     function openUpdateCheckModal() {
       document.getElementById('modalUpdateHistory').classList.add('hidden');
       document.getElementById('modalCheckUpdates').classList.remove('hidden');
-      document.getElementById('updCurrentVer').textContent = 'v' + (s3UpdateState.activeVersion || '10.34.0');
+      document.getElementById('updCurrentVer').textContent = 'v' + (s3UpdateState.activeVersion || '10.35.0');
+      if (s3GithubCheck) renderGitHubCheckData(s3GithubCheck);
     }
 
     function openUpdateHistoryModal() {
       document.getElementById('modalCheckUpdates').classList.add('hidden');
       document.getElementById('modalUpdateHistory').classList.remove('hidden');
-      document.getElementById('histActiveVer').textContent = 'v' + (s3UpdateState.activeVersion || '10.34.0');
+      document.getElementById('histActiveVer').textContent = 'v' + (s3UpdateState.activeVersion || '10.35.0');
       renderUpdateHistoryList();
     }
 
@@ -7715,6 +7731,56 @@ namespace InterTransferTool
     }
 
     let s3GithubCheck = null;
+
+    function showUpdateNotification(data) {
+      const hasManifestUpd = !!(data && data.hasManifest && data.manifest && data.manifest.version && data.manifest.version !== (s3UpdateState.activeVersion || '10.35.0'));
+      const hasExeUpd = !!(data && data.hasExeUpdate);
+      const avail = hasManifestUpd || hasExeUpd;
+      ['navUpdateBadge', 'navCheckUpdateBadge', 'hdrUpdateBell', 'ghUpdateBanner'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.classList.toggle('hidden', !avail);
+      });
+      if (avail) {
+        const verEl = document.getElementById('ghBannerVer');
+        const msgEl = document.getElementById('ghBannerMsg');
+        if (verEl) verEl.textContent = hasManifestUpd ? ('v' + data.manifest.version) : ('#' + (data.shortSha || 'new'));
+        if (msgEl) msgEl.textContent = data.commitMessage || 'A new update is ready on GitHub.';
+      }
+    }
+
+    function renderGitHubCheckData(data) {
+      const st = document.getElementById('updScanStatus');
+      const ghBox = document.getElementById('updGithubBox');
+      const ghBtn = document.getElementById('btnInstallGithubExe');
+      ghBox.classList.remove('hidden');
+      document.getElementById('updGhSha').textContent = data.shortSha ? ('#' + data.shortSha) : '';
+      document.getElementById('updGhDate').textContent = data.commitDate ? String(data.commitDate).slice(0, 10) : '';
+      document.getElementById('updGhMsg').textContent = data.commitMessage || 'Latest commit on main';
+      document.getElementById('updGhExeLabel').textContent = (data.exeName || 'InterTransferTool_v18.exe') + (data.hasExeUpdate ? ' (New commit available)' : ' (Up to date)');
+      ghBtn.classList.toggle('hidden', !data.hasExeUpdate);
+
+      if (data.hasManifest && data.manifest) {
+        st.textContent = 'GitHub manifest found (v' + (data.manifest.version || '') + '). Previewing below.';
+        previewManifest(data.manifest);
+      } else {
+        document.getElementById('updPreviewBox').classList.add('hidden');
+        document.getElementById('btnInstallUpdate').disabled = true;
+        st.textContent = data.hasExeUpdate
+          ? 'New GitHub commit detected. Click Update EXE & Restart to download and apply.'
+          : 'Already up to date with latest GitHub commit.';
+      }
+    }
+
+    async function autoCheckGitHubUpdates() {
+      try {
+        const r = await fetch('/api/updates/github-check');
+        const data = await r.json();
+        if (data && data.ok) {
+          s3GithubCheck = data;
+          showUpdateNotification(data);
+        }
+      } catch (e) {}
+    }
 
     async function checkGitHubUpdates() {
       const st = document.getElementById('updScanStatus');
@@ -7728,23 +7794,8 @@ namespace InterTransferTool
         const data = await r.json();
         if (!data.ok) { st.textContent = 'GitHub check failed: ' + (data.error || 'Unknown error'); return; }
         s3GithubCheck = data;
-        ghBox.classList.remove('hidden');
-        document.getElementById('updGhSha').textContent = data.shortSha ? ('#' + data.shortSha) : '';
-        document.getElementById('updGhDate').textContent = data.commitDate ? String(data.commitDate).slice(0, 10) : '';
-        document.getElementById('updGhMsg').textContent = data.commitMessage || 'Latest commit on main';
-        document.getElementById('updGhExeLabel').textContent = (data.exeName || 'InterTransferTool_v18.exe') + (data.hasExeUpdate ? ' (New commit available)' : ' (Up to date)');
-        if (data.hasExeUpdate) ghBtn.classList.remove('hidden');
-
-        if (data.hasManifest && data.manifest) {
-          st.textContent = 'GitHub manifest found (v' + (data.manifest.version || '') + '). Previewing below.';
-          previewManifest(data.manifest);
-        } else {
-          document.getElementById('updPreviewBox').classList.add('hidden');
-          document.getElementById('btnInstallUpdate').disabled = true;
-          st.textContent = data.hasExeUpdate
-            ? 'New GitHub commit detected. Click Update EXE & Restart to download and apply.'
-            : 'Already up to date with latest GitHub commit.';
-        }
+        showUpdateNotification(data);
+        renderGitHubCheckData(data);
       } catch (e) {
         st.textContent = 'GitHub check error: ' + e.message;
       }
@@ -7896,6 +7947,8 @@ namespace InterTransferTool
 
     loadUpdateState();
     onPickerChange();
+    setTimeout(autoCheckGitHubUpdates, 1200);
+    setInterval(autoCheckGitHubUpdates, 30 * 60 * 1000);
   </script>
 </body>
 </html>";
