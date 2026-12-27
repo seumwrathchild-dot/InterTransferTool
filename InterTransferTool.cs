@@ -4191,7 +4191,10 @@ namespace InterTransferTool
         private readonly object step3RxLogFileLock = new object();
         private readonly string step3RepliesLogPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "step3_replies_log.csv");
         private readonly string updateStatePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "update_state.json");
-        private string activeVersion = "10.34.0";
+        private const string GitHubRepo = "seumwrathchild-dot/InterTransferTool";
+        private const string GitHubBranch = "main";
+        private string activeVersion = "10.35.0";
+        private string lastGithubCommitSha = "";
         private readonly List<Dictionary<string, object>> installedUpdates = new List<Dictionary<string, object>>();
         private List<Dictionary<string, object>> savedColumnLayout = new List<Dictionary<string, object>>();
         private readonly Dictionary<string, string> savedPhysicalQtyByKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -4714,6 +4717,24 @@ namespace InterTransferTool
                     Dictionary<string, object> resp = new Dictionary<string, object>();
                     resp["ok"] = true;
                     lock (stateLock) { resp["updateState"] = BuildUpdateStateObj(); }
+                    WriteJson(ctx.Response, 200, resp);
+                    return;
+                }
+
+                if (method == "GET" && path == "/api/updates/github-check")
+                {
+                    Dictionary<string, object> resp = CheckGitHubUpdate();
+                    WriteJson(ctx.Response, 200, resp);
+                    return;
+                }
+
+                if (method == "POST" && path == "/api/updates/github-install-exe")
+                {
+                    Dictionary<string, object> body = ReadJsonBody(ctx.Request);
+                    string exeUrl = BodyString(body, "exeUrl");
+                    string commitSha = BodyString(body, "commitSha");
+                    string ver = BodyString(body, "version");
+                    Dictionary<string, object> resp = InstallGitHubExeAndRestart(exeUrl, commitSha, ver);
                     WriteJson(ctx.Response, 200, resp);
                     return;
                 }
@@ -5755,19 +5776,20 @@ namespace InterTransferTool
         {
             if (installedUpdates.Count > 0) return;
             Dictionary<string, object> baseUpd = new Dictionary<string, object>();
-            baseUpd["version"] = "10.34.0";
-            baseUpd["releaseDate"] = "2026-12-16";
+            baseUpd["version"] = "10.35.0";
+            baseUpd["releaseDate"] = "2026-12-27";
             baseUpd["installedAt"] = "Built-in";
             baseUpd["releaseNotes"] = new List<string>
             {
                 "Core Inter-Transfer Monitor + Step 3 WhatsApp Bulk Sender & Timeline Receiver",
-                "Movable, resizable columns + Planning Physical Qty sync"
+                "Movable, resizable columns + Planning Physical Qty sync",
+                "GitHub Auto-Update (manifest patches + EXE self-update from " + GitHubRepo + ")"
             };
             baseUpd["newColumns"] = new List<object>();
             baseUpd["patchScript"] = "";
             baseUpd["isBase"] = true;
             installedUpdates.Add(baseUpd);
-            activeVersion = "10.34.0";
+            activeVersion = "10.35.0";
         }
 
         private void LoadUpdateState()
@@ -5789,6 +5811,8 @@ namespace InterTransferTool
                         {
                             string av = BodyString(root, "activeVersion");
                             if (!string.IsNullOrEmpty(av)) activeVersion = av;
+                            string lsha = BodyString(root, "lastGithubCommitSha");
+                            if (!string.IsNullOrEmpty(lsha)) lastGithubCommitSha = lsha;
                             if (root.ContainsKey("installedUpdates") && root["installedUpdates"] is ArrayList)
                             {
                                 ArrayList arr = (ArrayList)root["installedUpdates"];
@@ -5829,6 +5853,7 @@ namespace InterTransferTool
             {
                 Dictionary<string, object> root = new Dictionary<string, object>();
                 root["activeVersion"] = activeVersion;
+                root["lastGithubCommitSha"] = lastGithubCommitSha;
                 root["installedUpdates"] = installedUpdates;
                 root["columnLayout"] = savedColumnLayout;
                 root["physicalQtyByKey"] = savedPhysicalQtyByKey;
@@ -5844,6 +5869,9 @@ namespace InterTransferTool
             SeedBaseUpdateIfEmpty();
             Dictionary<string, object> o = new Dictionary<string, object>();
             o["activeVersion"] = activeVersion;
+            o["githubRepo"] = GitHubRepo;
+            o["githubBranch"] = GitHubBranch;
+            o["lastGithubCommitSha"] = lastGithubCommitSha;
             o["installedUpdates"] = new List<Dictionary<string, object>>(installedUpdates);
             o["columnLayout"] = new List<Dictionary<string, object>>(savedColumnLayout);
             List<object> mergedCols = new List<object>();
@@ -5886,6 +5914,8 @@ namespace InterTransferTool
                 }
                 installedUpdates.Insert(0, entry);
                 activeVersion = ver;
+                string gsha = BodyString(manifest, "githubCommitSha");
+                if (!string.IsNullOrEmpty(gsha)) lastGithubCommitSha = gsha;
                 SaveUpdateState();
             }
         }
@@ -5912,6 +5942,173 @@ namespace InterTransferTool
                 activeVersion = BodyString(installedUpdates[0], "version");
                 SaveUpdateState();
             }
+        }
+
+        internal Dictionary<string, object> CheckGitHubUpdate()
+        {
+            Dictionary<string, object> resp = new Dictionary<string, object>();
+            resp["ok"] = true;
+            resp["repo"] = GitHubRepo;
+            resp["branch"] = GitHubBranch;
+
+            string currentExePath = Process.GetCurrentProcess().MainModule.FileName;
+            string currentExeName = Path.GetFileName(currentExePath);
+            if (string.IsNullOrEmpty(currentExeName) || currentExeName.IndexOf("InterTransferTool", StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                currentExeName = "InterTransferTool_v18.exe";
+            }
+
+            string commitSha = "";
+            string commitMsg = "";
+            string commitDate = "";
+
+            using (WebClient wc = new WebClient())
+            {
+                wc.Encoding = Encoding.UTF8;
+                wc.Headers.Add("User-Agent", "InterTransferMonitor");
+                wc.Headers.Add("Accept", "application/vnd.github+json");
+                string apiUrl = string.Format(CultureInfo.InvariantCulture, "https://api.github.com/repos/{0}/commits/{1}", GitHubRepo, GitHubBranch);
+                string commitJson = wc.DownloadString(apiUrl);
+                JavaScriptSerializer js = new JavaScriptSerializer();
+                js.MaxJsonLength = int.MaxValue;
+                Dictionary<string, object> cObj = js.DeserializeObject(commitJson) as Dictionary<string, object>;
+                if (cObj != null)
+                {
+                    commitSha = BodyString(cObj, "sha");
+                    Dictionary<string, object> inner = cObj.ContainsKey("commit") ? (cObj["commit"] as Dictionary<string, object>) : null;
+                    if (inner != null)
+                    {
+                        commitMsg = BodyString(inner, "message");
+                        Dictionary<string, object> author = inner.ContainsKey("author") ? (inner["author"] as Dictionary<string, object>) : null;
+                        if (author != null) commitDate = BodyString(author, "date");
+                    }
+                }
+            }
+
+            Dictionary<string, object> manifestObj = null;
+            try
+            {
+                using (WebClient wc2 = new WebClient())
+                {
+                    wc2.Encoding = Encoding.UTF8;
+                    wc2.Headers.Add("User-Agent", "InterTransferMonitor");
+                    string rawUrl = string.Format(CultureInfo.InvariantCulture, "https://raw.githubusercontent.com/{0}/{1}/update_manifest.json?t={2}", GitHubRepo, GitHubBranch, DateTime.UtcNow.Ticks);
+                    string rawManifest = wc2.DownloadString(rawUrl);
+                    JavaScriptSerializer js2 = new JavaScriptSerializer();
+                    js2.MaxJsonLength = int.MaxValue;
+                    manifestObj = js2.DeserializeObject(rawManifest) as Dictionary<string, object>;
+                }
+            }
+            catch { }
+
+            string exeUrl = string.Format(CultureInfo.InvariantCulture, "https://raw.githubusercontent.com/{0}/{1}/{2}", GitHubRepo, GitHubBranch, currentExeName);
+            if (manifestObj != null)
+            {
+                string mExe = BodyString(manifestObj, "exeUrl");
+                if (!string.IsNullOrEmpty(mExe)) exeUrl = mExe;
+                if (!string.IsNullOrEmpty(commitSha)) manifestObj["githubCommitSha"] = commitSha;
+            }
+
+            string lastSha;
+            lock (stateLock) { lastSha = lastGithubCommitSha; }
+
+            resp["commitSha"] = commitSha;
+            resp["shortSha"] = commitSha.Length >= 7 ? commitSha.Substring(0, 7) : commitSha;
+            resp["commitMessage"] = commitMsg;
+            resp["commitDate"] = commitDate;
+            resp["lastInstalledSha"] = lastSha;
+            resp["hasManifest"] = (manifestObj != null);
+            resp["manifest"] = manifestObj;
+            resp["exeUrl"] = exeUrl;
+            resp["exeName"] = currentExeName;
+            resp["hasExeUpdate"] = !string.IsNullOrEmpty(commitSha) && !string.Equals(commitSha, lastSha, StringComparison.OrdinalIgnoreCase);
+            return resp;
+        }
+
+        internal Dictionary<string, object> InstallGitHubExeAndRestart(string exeUrl, string commitSha, string version)
+        {
+            if (string.IsNullOrWhiteSpace(exeUrl)) throw new Exception("EXE download URL is required.");
+            if (!exeUrl.StartsWith("https://github.com/", StringComparison.OrdinalIgnoreCase) &&
+                !exeUrl.StartsWith("https://raw.githubusercontent.com/", StringComparison.OrdinalIgnoreCase) &&
+                !exeUrl.StartsWith("https://objects.githubusercontent.com/", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new Exception("Untrusted update URL.");
+            }
+
+            string currentExePath = Process.GetCurrentProcess().MainModule.FileName;
+            string tempNewPath = currentExePath + ".new";
+            string backupPath = currentExePath + ".bak";
+
+            using (WebClient wc = new WebClient())
+            {
+                wc.Headers.Add("User-Agent", "InterTransferMonitor");
+                wc.DownloadFile(exeUrl, tempNewPath);
+            }
+
+            FileInfo fi = new FileInfo(tempNewPath);
+            if (!fi.Exists || fi.Length < 50000)
+            {
+                try { if (File.Exists(tempNewPath)) File.Delete(tempNewPath); } catch { }
+                throw new Exception("Downloaded file is invalid or too small.");
+            }
+
+            byte[] hdr = new byte[2];
+            using (FileStream fs = File.OpenRead(tempNewPath))
+            {
+                fs.Read(hdr, 0, 2);
+            }
+            if (hdr[0] != (byte)'M' || hdr[1] != (byte)'Z')
+            {
+                try { File.Delete(tempNewPath); } catch { }
+                throw new Exception("Downloaded file is not a valid Windows executable.");
+            }
+
+            lock (stateLock)
+            {
+                if (!string.IsNullOrEmpty(commitSha)) lastGithubCommitSha = commitSha;
+                if (!string.IsNullOrWhiteSpace(version))
+                {
+                    Dictionary<string, object> entry = new Dictionary<string, object>();
+                    entry["version"] = version.Trim();
+                    entry["releaseDate"] = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                    entry["installedAt"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+                    entry["releaseNotes"] = new List<string> { "Updated executable from GitHub (" + (commitSha.Length >= 7 ? commitSha.Substring(0, 7) : commitSha) + ")" };
+                    entry["newColumns"] = new List<object>();
+                    entry["patchScript"] = "";
+                    entry["isBase"] = false;
+                    installedUpdates.Insert(0, entry);
+                    activeVersion = version.Trim();
+                }
+                SaveUpdateState();
+            }
+
+            string cmdPath = Path.Combine(Path.GetTempPath(), "itm_self_update_" + Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture) + ".cmd");
+            string script = string.Format(
+                CultureInfo.InvariantCulture,
+                "@echo off\r\n" +
+                "timeout /t 2 /nobreak >nul\r\n" +
+                "if exist \"{1}\" del /f /q \"{1}\"\r\n" +
+                "if exist \"{0}\" move /y \"{0}\" \"{1}\"\r\n" +
+                "move /y \"{2}\" \"{0}\"\r\n" +
+                "start \"\" \"{0}\"\r\n" +
+                "del /f /q \"%~f0\"\r\n",
+                currentExePath,
+                backupPath,
+                tempNewPath);
+            File.WriteAllText(cmdPath, script, Encoding.ASCII);
+
+            ProcessStartInfo psi = new ProcessStartInfo();
+            psi.FileName = "cmd.exe";
+            psi.Arguments = "/c \"" + cmdPath + "\"";
+            psi.CreateNoWindow = true;
+            psi.UseShellExecute = false;
+            Process.Start(psi);
+
+            shutdownRequested = true;
+            Dictionary<string, object> resp = new Dictionary<string, object>();
+            resp["ok"] = true;
+            resp["restarting"] = true;
+            return resp;
         }
 
         private string BuildPlanningPhysicalQtySummary(string spareCode)
@@ -6440,14 +6637,26 @@ namespace InterTransferTool
       <div class=""p-5 space-y-4 text-xs"">
         <div class=""flex items-center justify-between bg-indigo-50 border border-indigo-100 rounded-xl px-3.5 py-2.5"">
           <span class=""text-indigo-700 font-semibold"">Current Active Version</span>
-          <span id=""updCurrentVer"" class=""font-mono font-bold text-indigo-900"">10.34.0</span>
+          <span id=""updCurrentVer"" class=""font-mono font-bold text-indigo-900"">10.35.0</span>
         </div>
         <div class=""flex flex-wrap items-center gap-2"">
+          <button type=""button"" onclick=""checkGitHubUpdates()"" class=""px-3.5 py-2 rounded-lg bg-slate-900 text-white font-semibold hover:bg-slate-800 cursor-pointer"">Check GitHub (main)</button>
           <button type=""button"" onclick=""scanUpdateFolder()"" class=""px-3.5 py-2 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-700 cursor-pointer"">Scan Folder (./update_manifest.json)</button>
           <input id=""updFileInput"" type=""file"" accept="".json"" class=""hidden"" onchange=""loadManualManifestFile(this)"" />
           <button type=""button"" onclick=""document.getElementById('updFileInput').click()"" class=""px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold hover:bg-slate-50 cursor-pointer"">Choose .json...</button>
         </div>
-        <div id=""updScanStatus"" class=""text-slate-500"">Click <b>Scan Folder</b> to check for <code>update_manifest.json</code> or pick a <code>.json</code> file.</div>
+        <div id=""updScanStatus"" class=""text-slate-500"">Click <b>Check GitHub</b> to pull updates from <code>seumwrathchild-dot/InterTransferTool</code>, or scan local folder.</div>
+        <div id=""updGithubBox"" class=""hidden rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 space-y-2"">
+          <div class=""flex items-center justify-between"">
+            <span class=""font-bold text-emerald-900"">GitHub Commit <span id=""updGhSha"" class=""font-mono""></span></span>
+            <span id=""updGhDate"" class=""text-[11px] text-emerald-700""></span>
+          </div>
+          <div id=""updGhMsg"" class=""text-slate-700""></div>
+          <div class=""flex items-center justify-between pt-1"">
+            <span id=""updGhExeLabel"" class=""text-[11px] text-slate-600 font-mono""></span>
+            <button type=""button"" id=""btnInstallGithubExe"" onclick=""installGitHubExe()"" class=""hidden px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-bold hover:bg-emerald-700 cursor-pointer"">Update EXE &amp; Restart</button>
+          </div>
+        </div>
         <div id=""updPreviewBox"" class=""hidden rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2"">
           <div class=""flex items-center justify-between"">
             <span id=""updPrevVer"" class=""font-bold text-slate-800 text-sm""></span>
@@ -7505,6 +7714,72 @@ namespace InterTransferTool
       document.getElementById('modalUpdateHistory').classList.add('hidden');
     }
 
+    let s3GithubCheck = null;
+
+    async function checkGitHubUpdates() {
+      const st = document.getElementById('updScanStatus');
+      const ghBox = document.getElementById('updGithubBox');
+      const ghBtn = document.getElementById('btnInstallGithubExe');
+      st.textContent = 'Checking GitHub (seumwrathchild-dot/InterTransferTool)...';
+      ghBox.classList.add('hidden');
+      ghBtn.classList.add('hidden');
+      try {
+        const r = await fetch('/api/updates/github-check');
+        const data = await r.json();
+        if (!data.ok) { st.textContent = 'GitHub check failed: ' + (data.error || 'Unknown error'); return; }
+        s3GithubCheck = data;
+        ghBox.classList.remove('hidden');
+        document.getElementById('updGhSha').textContent = data.shortSha ? ('#' + data.shortSha) : '';
+        document.getElementById('updGhDate').textContent = data.commitDate ? String(data.commitDate).slice(0, 10) : '';
+        document.getElementById('updGhMsg').textContent = data.commitMessage || 'Latest commit on main';
+        document.getElementById('updGhExeLabel').textContent = (data.exeName || 'InterTransferTool_v18.exe') + (data.hasExeUpdate ? ' (New commit available)' : ' (Up to date)');
+        if (data.hasExeUpdate) ghBtn.classList.remove('hidden');
+
+        if (data.hasManifest && data.manifest) {
+          st.textContent = 'GitHub manifest found (v' + (data.manifest.version || '') + '). Previewing below.';
+          previewManifest(data.manifest);
+        } else {
+          document.getElementById('updPreviewBox').classList.add('hidden');
+          document.getElementById('btnInstallUpdate').disabled = true;
+          st.textContent = data.hasExeUpdate
+            ? 'New GitHub commit detected. Click Update EXE & Restart to download and apply.'
+            : 'Already up to date with latest GitHub commit.';
+        }
+      } catch (e) {
+        st.textContent = 'GitHub check error: ' + e.message;
+      }
+    }
+
+    async function installGitHubExe() {
+      if (!s3GithubCheck || !s3GithubCheck.exeUrl) return;
+      const btn = document.getElementById('btnInstallGithubExe');
+      const st = document.getElementById('updScanStatus');
+      btn.disabled = true;
+      btn.textContent = 'Downloading...';
+      st.textContent = 'Downloading ' + (s3GithubCheck.exeName || 'EXE') + ' from GitHub...';
+      try {
+        const ver = (s3GithubCheck.manifest && s3GithubCheck.manifest.version) ? s3GithubCheck.manifest.version : ('gh-' + (s3GithubCheck.shortSha || 'latest'));
+        const r = await fetch('/api/updates/github-install-exe', {
+          method: 'POST',
+          headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({ exeUrl: s3GithubCheck.exeUrl, commitSha: s3GithubCheck.commitSha || '', version: ver })
+        });
+        const data = await r.json();
+        if (data.ok) {
+          st.textContent = 'Downloaded! Swapping EXE and restarting Inter-Transfer Monitor...';
+          showToast('Updating & restarting...');
+        } else {
+          btn.disabled = false;
+          btn.textContent = 'Update EXE & Restart';
+          st.textContent = 'Update failed: ' + (data.error || 'Unknown error');
+        }
+      } catch (e) {
+        btn.disabled = false;
+        btn.textContent = 'Update EXE & Restart';
+        st.textContent = 'Update error: ' + e.message;
+      }
+    }
+
     async function scanUpdateFolder() {
       const st = document.getElementById('updScanStatus');
       st.textContent = 'Scanning application folder for update_manifest.json...';
@@ -8264,7 +8539,7 @@ namespace InterTransferTool
 
                     host.DeleteInstalledUpdate("10.35.0-test");
                     Dictionary<string, object> st2 = host.BuildUpdateStateObj();
-                    AssertEqual("10.34.0", st2["activeVersion"].ToString(), "Rolled back activeVersion");
+                    AssertEqual("10.35.0", st2["activeVersion"].ToString(), "Rolled back activeVersion");
                     List<object> cols2 = (List<object>)st2["newColumns"];
                     AssertEqual(0, cols2.Count, "New column removed on rollback");
                 }
